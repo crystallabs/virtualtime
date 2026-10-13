@@ -926,12 +926,23 @@ describe VirtualTime do
     # Regression: `#matches?` let nothing through for a step of zero while
     # materialization expanded it to a value, and said so only after burning
     # every attempt it had
-    vt = VirtualTime.new minute: 0, second: 0, nanosecond: 0
-    vt.hour = (2..2).step(0)
+    #
+    # Crystal 1.22 rejects a step of zero when the range is stepped, so there
+    # an empty stepped range stands in for it; it takes the same path
+    steps = [(3..2).step(1)]
+    {% if compare_versions(Crystal::VERSION, "1.22.0") < 0 %}
+      steps << (2..2).step(0)
+    {% end %}
 
-    vt.matches?(Time.utc(2021, 1, 1, 2, 0, 0)).should be_false
-    expect_raises ArgumentError, /yields nothing/ do
-      vt.to_time Time.utc(2021, 1, 1)
+    steps.each do |step|
+      vt = VirtualTime.new minute: 0, second: 0, nanosecond: 0
+      vt.hour = step
+
+      vt.matches?(Time.utc(2021, 1, 1, 2, 0, 0)).should be_false
+      vt.matches?(Time.utc(2021, 1, 1, 3, 0, 0)).should be_false
+      expect_raises ArgumentError, /yields nothing/ do
+        vt.to_time Time.utc(2021, 1, 1)
+      end
     end
   end
 
