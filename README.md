@@ -281,8 +281,8 @@ VirtualTime performs all internal calculations using maximum precision available
 scheduling, the default granularity is 1 minute, with seconds and
 nanoseconds defaulting to 0.
 
-To increase granularity, simply specify	`interval` and/or `step` arguments manually (e.g.
-`interval = 1.second`) instead of defaulting to `1.minute`.
+To increase granularity, simply specify `#step`'s `interval` and/or `by` arguments manually
+(e.g. `interval = 1.second`) instead of defaulting to `1.minute`.
 
 In some other cases, the default interval of 1 minute could be too small. For example,
 if VirtualTime was created with only the `hour` value specified, it would match (and also
