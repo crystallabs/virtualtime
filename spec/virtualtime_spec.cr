@@ -2926,6 +2926,57 @@ describe VirtualTime do
       vt.matches?(1..5, Int32::MAX.step(to: Int32::MIN, by: -1), nil).should be_true
     end
 
+    it "intersects stepped ranges arithmetically whichever side each is on" do
+      # Regression: a stepped range on the left of a list, a range or another
+      # stepped range was walked value by value -- seconds per comparison for
+      # a nanosecond rule -- while the mirrored comparison was arithmetic
+      vt = VirtualTime.new
+      wide = (0..999_999_999).step(1)
+
+      vt.matches?(wide, [999_999_999], nil).should be_true
+      vt.matches?(wide, 999_999_990..999_999_999, nil).should be_true
+      vt.matches?(wide, (999_999_990..999_999_999).step(2), nil).should be_true
+
+      even = (0..999_999_999).step(2)
+      odd = (1..999_999_999).step(2)
+      vt.matches?(even, odd, nil).should be_false
+      vt.matches?(odd, even, nil).should be_false
+      vt.matches?(even, (1..999_999_999).step(3), nil).should be_true
+      vt.matches?(even, (1...4).step(3), nil).should be_false
+      vt.matches?(even, (1..4).step(3), nil).should be_true
+
+      # Descending runs and exclusive bounds, against a brute-force oracle
+      random = Random.new 1
+      make = -> {
+        from, to, by = random.rand(-30..30), random.rand(-30..30), random.rand(-7..7)
+        by = 1 if by.zero?
+        random.rand(2).zero? ? (from...to).step(by) : (from..to).step(by)
+      }
+      2_000.times do
+        a, b = make.call, make.call
+        a_values = VirtualTime::RangeHelper.restart(a).to_a
+        b_values = VirtualTime::RangeHelper.restart(b).to_a
+        expected = !(a_values & b_values).empty?
+
+        VirtualTime::RangeHelper.intersect?(a, b).should eq expected
+        VirtualTime::RangeHelper.largest(a).should eq a_values.max?
+        VirtualTime::RangeHelper.count(a).should eq a_values.size
+
+        range = random.rand(-30..30)..random.rand(-30..30)
+        meets = !(range.to_a & a_values).empty?
+        VirtualTime::RangeHelper.intersect?(range, a).should eq meets
+        VirtualTime::RangeHelper.intersect?(a, range).should eq meets
+      end
+
+      # Bounds at the edges of `Int32`, where the arithmetic has to widen
+      extreme = Int32::MIN.step(to: Int32::MAX, by: Int32::MAX)
+      VirtualTime::RangeHelper.largest(extreme).should eq Int32::MAX - 1
+      VirtualTime::RangeHelper.intersect?(extreme, (Int32::MAX - 1).step(to: Int32::MAX, by: 1)).should be_true
+      # Its members are `Int32::MIN`, `-1` and `Int32::MAX - 1`
+      VirtualTime::RangeHelper.intersect?(extreme, Int32::MAX.step(to: Int32::MIN, by: -2)).should be_true
+      VirtualTime::RangeHelper.intersect?(extreme, Int32::MAX.step(to: 0, by: -2)).should be_false
+    end
+
     it "answers false for producer spans too large to reach the target" do
       r = VirtualTime::Search.shifted_from_base?(Time.utc(2026, 6, 1), 1.hour, max_shifts: 5) do |_base|
         Time::Span::MAX

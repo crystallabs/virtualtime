@@ -202,37 +202,24 @@ class VirtualTime
       in Nil, Bool
         matches_adjusted? b, a, b_default, a_default
       in Int
-        # Ranges support O(1) membership tests; iterating them with `any?`
-        # would be O(n) and is catastrophic for large ranges (e.g. nanoseconds).
+        # Never iterated: a range supports O(1) membership, and a stepped one
+        # is asked arithmetically -- walking either is catastrophic for a
+        # field as wide as the nanosecond.
+        RangeHelper.includes? a, b
+      in Array(Int32), Set(Int32)
+        # A list is the one side that has to be walked; the other is asked
+        # about each member in turn, never iterated itself.
+        b.any? { |e| RangeHelper.includes? a, e }
+      in Range(Int32, Int32), Steppable::StepIterator(Int32, Int32, Int32)
         case a
-        when Range(Int32, Int32)
-          a.includes? b
-        when Steppable::StepIterator(Int32, Int32, Int32)
-          RangeHelper.includes? a, b
-        else
-          a.includes? b
-        end
-      in Array(Int32), Set(Int32), Range(Int32, Int32), Steppable::StepIterator(Int32, Int32, Int32)
-        # As above, never iterate a `Range` or a wide stepped range: test the
-        # other side's members against it, or intersect arithmetically.
-        if a.is_a? Range(Int32, Int32)
-          case b
-          when Range(Int32, Int32)
-            RangeHelper.intersect? a, b
-          when Steppable::StepIterator(Int32, Int32, Int32)
-            # First member of the progression at or past the range's begin
-            candidate = RangeHelper.first_from b, a.begin
-            a_last = RangeHelper.last a
-            !candidate.nil? && !a_last.nil? && candidate <= a_last
-          else
-            b.any? { |e| a.includes? e }
-          end
-        elsif b.is_a? Range(Int32, Int32)
-          a.any? { |e| b.includes? e }
-        elsif b.is_a? Steppable::StepIterator(Int32, Int32, Int32)
+        in Array(Int32), Set(Int32)
           a.any? { |e| RangeHelper.includes? b, e }
-        else
-          a.any? { |e| b.includes? e }
+        in Range(Int32, Int32), Steppable::StepIterator(Int32, Int32, Int32)
+          # Intersected arithmetically whichever side each is on: iterating
+          # the left one would make the answer's cost depend on the order
+          # the two were asked in, and a nanosecond rule can hold hundreds
+          # of millions of values.
+          RangeHelper.intersect? a, b
         end
       in VirtualProc
         # A proc can only be asked value by value, and a range can span a
@@ -2052,6 +2039,100 @@ class VirtualTime
       (element.to_i64 - first) % step == 0
     end
 
+    # :ditto: for the collections that answer membership on their own.
+    @[AlwaysInline]
+    def self.includes?(value : Array(Int32) | Set(Int32) | Range(Int32, Int32), element : Int32) : Bool
+      value.includes? element
+    end
+
+    # Returns whether the range and the stepped range have at least one value
+    # in common, worked out from their bounds rather than by walking either.
+    def self.intersect?(a : Range(Int32, Int32), b : Steppable::StepIterator(Int32, Int32, Int32)) : Bool
+      # First member of the progression at or past the range's begin
+      candidate = first_from b, a.begin
+      a_last = last a
+      !candidate.nil? && !a_last.nil? && candidate <= a_last
+    end
+
+    # :ditto:
+    def self.intersect?(a : Steppable::StepIterator(Int32, Int32, Int32), b : Range(Int32, Int32)) : Bool
+      intersect? b, a
+    end
+
+    # Returns whether the two stepped ranges have at least one value in common.
+    #
+    # Each is an arithmetic progression, so a common value is one that
+    # satisfies both of their congruences -- a question the Chinese remainder
+    # theorem answers in constant time, where walking either progression costs
+    # as many steps as it has values.
+    def self.intersect?(a : Steppable::StepIterator(Int32, Int32, Int32), b : Steppable::StepIterator(Int32, Int32, Int32)) : Bool
+      a_first, b_first = smallest(a), smallest(b)
+      return false unless a_first && b_first
+
+      a_last, b_last = largest(a), largest(b)
+      return false unless a_last && b_last
+
+      # In `Int64` from here on, and on the left of every operation, since the
+      # left operand decides a Crystal arithmetic result's type: the distances
+      # between `Int32` bounds overflow `Int32`, and the combined period below
+      # can reach the product of the two steps
+      low = {a_first, b_first}.max.to_i64
+      high = {a_last, b_last}.min.to_i64
+      return false if low > high
+
+      a_step = a.step.to_i64.abs
+      b_step = b.step.to_i64.abs
+      gcd = a_step.gcd b_step
+      difference = b_first.to_i64 - a_first
+      # The two progressions share a value only if their offsets agree modulo
+      # the greatest common divisor of their steps
+      return false unless difference % gcd == 0
+
+      # Solve `a_first + a_step * t ≡ b_first (mod b_step)` for the smallest
+      # non-negative `t`, which names the smallest common value at or above
+      # `a_first`. The product is taken in `Int128` -- both factors can be
+      # close to the modulus, whose square does not fit `Int64`.
+      modulus = b_step // gcd
+      t = ((difference // gcd) % modulus).to_i128 * modular_inverse(a_step // gcd, modulus) % modulus
+      common = a_first.to_i64 + a_step * t.to_i64
+      period = a_step * modulus
+
+      # Moved up to `low` by whole periods, where it still falls short of it
+      common += ((low - common + period - 1) // period) * period if common < low
+
+      common <= high
+    end
+
+    # Returns the inverse of `value` modulo `modulus`, the two being coprime,
+    # by the extended Euclidean algorithm.
+    private def self.modular_inverse(value : Int64, modulus : Int64) : Int64
+      return 0_i64 if modulus == 1
+
+      old_r, r = value % modulus, modulus
+      old_s, s = 1_i64, 0_i64
+
+      while r != 0
+        quotient = old_r // r
+        old_r, r = r, old_r - quotient * r
+        old_s, s = s, old_s - quotient * s
+      end
+
+      old_s % modulus
+    end
+
+    # Returns the largest value the stepped range yields, or nil when it
+    # yields none.
+    def self.largest(value : Steppable::StepIterator(Int32, Int32, Int32)) : Int32?
+      return if empty_step? value
+
+      step = value.step
+      return value.current if step < 0
+
+      # In `Int64`, as in `.smallest`; the result lies between the bounds.
+      last = value.exclusive ? value.limit.to_i64 - 1 : value.limit.to_i64
+      (value.current + ((last - value.current) // step) * step).to_i32
+    end
+
     # Returns the smallest value the stepped range yields, or nil when it
     # yields none.
     def self.smallest(value : Steppable::StepIterator(Int32, Int32, Int32)) : Int32?
@@ -2109,11 +2190,10 @@ class VirtualTime
       when Range(Int32, Int32)
         (last = last(value)) ? last.to_i64 - value.begin + 1 : 0_i64
       when Steppable::StepIterator(Int32, Int32, Int32)
-        first = smallest value
-        return 0_i64 unless first
+        first, last = smallest(value), largest(value)
+        return 0_i64 unless first && last
 
-        bound = value.step > 0 ? (value.exclusive ? value.limit.to_i64 - 1 : value.limit.to_i64) : value.current.to_i64
-        (bound - first) // value.step.abs + 1
+        (last.to_i64 - first) // value.step.abs + 1
       end
     end
 
