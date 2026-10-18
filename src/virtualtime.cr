@@ -295,17 +295,13 @@ class VirtualTime
       else
         a
       end
-    in Array(Int32)
+    in Array(Int32), Set(Int32)
       if max && a.any?(&.<(0))
         a.map { |e| e < 0 ? max + e : e }.sort!
-      else
+      elsif a.is_a? Array(Int32)
         # Nothing to adjust; return the list itself rather than allocating a
         # sorted copy on every match.
         ArrayHelper.sorted?(a) ? a : a.sort
-      end
-    in Set(Int32)
-      if max && a.any?(&.<(0))
-        a.map { |e| e < 0 ? max + e : e }.sort!
       else
         a.to_a.sort!
       end
