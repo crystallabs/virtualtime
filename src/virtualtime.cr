@@ -836,20 +836,18 @@ class VirtualTime
   # `#location` and `#default_match?` count towards that: both decide which
   # `Time`s the object matches, so leaving them out would call two objects
   # equal that match disjoint sets of times -- and collapse them in a `Set`.
-  def ==(other : self) # ameba:disable Metrics/CyclomaticComplexity
-    (location == other.location) &&
-      (default_match? == other.default_match?) &&
-      (comparable(year) == comparable(other.year)) &&
-      (comparable(month) == comparable(other.month)) &&
-      (comparable(day) == comparable(other.day)) &&
-      (comparable(week) == comparable(other.week)) &&
-      (comparable(day_of_week) == comparable(other.day_of_week)) &&
-      (comparable(day_of_year) == comparable(other.day_of_year)) &&
-      (comparable(hour) == comparable(other.hour)) &&
-      (comparable(minute) == comparable(other.minute)) &&
-      (comparable(second) == comparable(other.second)) &&
-      (comparable(millisecond) == comparable(other.millisecond)) &&
-      (comparable(nanosecond) == comparable(other.nanosecond))
+  #
+  # The fields are read directly, as `#hash` reads them: `#comparable` only
+  # looks at a stepped range's bounds, so the copy a getter makes would be
+  # thrown away unread.
+  def ==(other : self)
+    return false unless @location == other.@location && @default_match == other.@default_match
+
+    {% for field in FIELDS %}
+      return false unless comparable(@{{ field.id }}) == comparable(other.@{{ field.id }})
+    {% end %}
+
+    true
   end
 
   # Returns a stand-in for `value` that two equal rules share.
@@ -1260,16 +1258,8 @@ class VirtualTime
   # day is what lets the date be asked about strictly without it being dragged
   # along.
   private def date_only : VirtualTime
-    copy = self.class.new
-    copy.year = year
-    copy.month = month
-    copy.day = day
-    copy.week = week
-    copy.day_of_week = day_of_week
-    copy.day_of_year = day_of_year
-    copy.location = location
-    copy.default_match = default_match?
-    copy
+    self.class.new year: year, month: month, day: day, week: week, day_of_week: day_of_week, day_of_year: day_of_year,
+      location: location, default_match: default_match?
   end
 
   # Returns the first instant of `time`'s own day, or nil where a DST gap
@@ -1677,8 +1667,7 @@ class VirtualTime
   # `#default_match?` is carried over, since without it the expansion of a VT
   # that matches nothing would be a set of VTs that match nearly everything.
   def expand
-    ArrayHelper.expand(VTTuple.new year, month, day, week, day_of_week, day_of_year, hour, minute, second, millisecond, nanosecond, location)
-      .map { |v| self.class.new *(VTTuple.from v), default_match: default_match? }
+    ArrayHelper.expand(to_tuple).map { |v| self.class.new *(VTTuple.from v), default_match: default_match? }
   end
 
   # Iterator-related stuff
