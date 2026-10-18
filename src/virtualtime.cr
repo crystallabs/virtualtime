@@ -1589,8 +1589,7 @@ class VirtualTime
   # for, i.e. whether that local time exists in `time`'s location at all.
   @[AlwaysInline]
   private def exists_as_local?(time : Time, timespec) : Bool
-    time.year == timespec[:year] && time.month == timespec[:month] && time.day == timespec[:day] &&
-      time.hour == timespec[:hour] && time.minute == timespec[:minute] && time.second == timespec[:second]
+    TimeHelper.reads_as? time, timespec[:year], timespec[:month], timespec[:day], timespec[:hour], timespec[:minute], timespec[:second]
   end
 
   # Creates `VirtualTime` from `Time`.
@@ -1900,9 +1899,7 @@ class VirtualTime
     # Returns whether the two carry the same wall clock, whatever offset each
     # reads it with.
     def self.same_wall_clock?(a : Time, b : Time) : Bool
-      a.year == b.year && a.month == b.month && a.day == b.day &&
-        a.hour == b.hour && a.minute == b.minute && a.second == b.second &&
-        a.nanosecond == b.nanosecond
+      reads_as?(a, b.year, b.month, b.day, b.hour, b.minute, b.second) && a.nanosecond == b.nanosecond
     end
 
     # Returns a `Time` carrying exactly the wall clock asked for, or nil where
@@ -1916,14 +1913,20 @@ class VirtualTime
     # just the same.
     def self.local?(year : Int, month : Int, day : Int, hour : Int = 0, minute : Int = 0, second : Int = 0, *, nanosecond : Int = 0, location : Time::Location) : Time?
       time = Time.local year, month, day, hour, minute, second, nanosecond: nanosecond, location: location
-      # The nanosecond is not checked: UTC offsets are whole seconds, so no
-      # resolution `Time.local` performs can disturb it.
-      return unless time.year == year && time.month == month && time.day == day &&
-                    time.hour == hour && time.minute == minute && time.second == second
-
-      time
+      reads_as?(time, year, month, day, hour, minute, second) ? time : nil
     rescue ArgumentError
       nil
+    end
+
+    # Returns whether `time`'s wall clock reads as the fields given, down to
+    # the second.
+    #
+    # The nanosecond is not checked: UTC offsets are whole seconds, so no
+    # resolution `Time.local` performs can disturb it.
+    @[AlwaysInline]
+    def self.reads_as?(time : Time, year : Int, month : Int, day : Int, hour : Int, minute : Int, second : Int) : Bool
+      time.year == year && time.month == month && time.day == day &&
+        time.hour == hour && time.minute == minute && time.second == second
     end
 
     # Returns the instant at which the UTC offset changes between `earlier` and
