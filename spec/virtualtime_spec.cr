@@ -2977,6 +2977,21 @@ describe VirtualTime do
       VirtualTime::RangeHelper.intersect?(extreme, Int32::MAX.step(to: 0, by: -2)).should be_false
     end
 
+    it "refuses a `false` week or day of week outright" do
+      # Regression: a `false` week or day of week was read as unconstrained by
+      # the date walk, which then tried a hundred dates `#matches_date?` turned
+      # down one by one and blamed the search rather than the rule
+      {% for field in %w[week day_of_week day_of_year] %}
+        vt = VirtualTime.new
+        vt.{{ field.id }} = false
+
+        expect_raises ArgumentError, /value `false` isn't materializable/ do
+          vt.to_time Time.utc(2024, 1, 1)
+        end
+        vt.step(1.day, from: Time.utc(2024, 1, 1)).next.should be_a Iterator::Stop
+      {% end %}
+    end
+
     it "answers false for producer spans too large to reach the target" do
       r = VirtualTime::Search.shifted_from_base?(Time.utc(2026, 6, 1), 1.hour, max_shifts: 5) do |_base|
         Time::Span::MAX

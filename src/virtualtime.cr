@@ -1006,7 +1006,11 @@ class VirtualTime
     # walking forward from them steps over every date in the new one that would
     # have matched. Sometimes over all of them: a walk that runs off the end of
     # a pinned year has nowhere left to land.
-    if week || day_of_week || day_of_year
+    # Asked by `.nil?` rather than truthiness throughout: a `false` rule is a
+    # constraint too -- one nothing satisfies -- and `#materialize` is the one
+    # that says so, at once, instead of a walk that burns every attempt it has
+    # and then reports the wrong thing.
+    if constrains_date_position?
       restarted = restart_date time, hint, wanted, strict
       time = restarted if restarted && hint <= restarted < time
     end
@@ -1044,7 +1048,7 @@ class VirtualTime
       # has nothing to offer but a day-by-day crawl towards a date it could
       # have named outright. `strict` governs the time of day, which
       # `#matches_time?` is asked about only when it is set.
-      week_nr = week ? time.calendar_week[1] : nil
+      week_nr = @week.nil? ? nil : time.calendar_week[1]
       target_week = week_nr ? materialize(week, week_nr, 0, TimeHelper.weeks_in_year(time) + 1, true, variable_max: true)[0] : nil
 
       if target_week && week_nr != target_week
@@ -1054,9 +1058,9 @@ class VirtualTime
         # the search has moved to a different week, the day the hint happened to
         # fall on says nothing, and letting it in would step over the earlier
         # allowed days of the week it moved to.
-        target_dow = day_of_week ? materialize(day_of_week, 1, 1, 8, true)[0] : 1
+        target_dow = @day_of_week.nil? ? 1 : materialize(day_of_week, 1, 1, 8, true)[0]
         time = anchor_to_iso_week time, target_dow - 1, true
-      elsif day_of_week
+      elsif !@day_of_week.nil?
         # Already in the wanted week (or there is no week rule), so walk
         # forward to the wanted day of week. Anchoring here instead would go
         # back to the week's own Monday, and `#anchor_to_iso_week` would then
@@ -1149,7 +1153,7 @@ class VirtualTime
       # from its start -- tried once, and only where the walk has left the
       # years the rule allows, which is exactly when an answer earlier in the
       # year is the only one there can be.
-      if !year.nil? && !year_restarted && (week || day_of_week || day_of_year) &&
+      if !year.nil? && !year_restarted && constrains_date_position? &&
          !matches?(year, time.year, 10_000)
         year_restarted = true
         january = january_of walked_from
@@ -1189,6 +1193,14 @@ class VirtualTime
     end
 
     time
+  end
+
+  # Returns whether a `#week`, `#day_of_week` or `#day_of_year` rule is set --
+  # the ones `#to_time` satisfies by walking the date, rather than by
+  # materializing it outright.
+  @[AlwaysInline]
+  private def constrains_date_position? : Bool
+    !(@week.nil? && @day_of_week.nil? && @day_of_year.nil?)
   end
 
   # Returns the start of the coarsest date unit `time` has moved on to past the
