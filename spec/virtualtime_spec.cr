@@ -2918,6 +2918,128 @@ describe VirtualTime do
       vt.succ(Time.utc(2035, 10, 6, 16, 7, 6)).should eq Time.utc(2035, 12, 1)
     end
 
+    it "settles a millisecond and a nanosecond rule that take many passes to meet" do
+      # Regression: the pair was played off four times and then taken as
+      # settled, naming a nanosecond neither rule allowed -- and the search
+      # left the day
+      vt = VirtualTime.new millisecond: [1, 3, 5, 7, 9, 11, 13],
+        nanosecond: [2_500_000, 4_500_000, 6_500_000, 8_500_000, 10_500_000, 12_500_000, 13_000_000]
+
+      vt.to_time(Time.utc(2024, 1, 1)).should eq Time.utc(2024, 1, 1, 0, 0, 0, nanosecond: 13_000_000)
+    end
+
+    it "does not skip a month for a negative day the hint's month is too short for" do
+      # Regression: -29 sized by a 28-day February comes to 0, and a hint
+      # carried past the month's end was then carried a second time
+      vt = VirtualTime.new day: -29, hour: 13
+      vt.to_time(Time.utc(2018, 2, 28, 14)).should eq Time.utc(2018, 3, 3, 13)
+    end
+
+    it "finds the repeated hour of a fall-back when asked from another zone" do
+      # Regression: the fall-back was looked for in `from`'s zone, not the rule's
+      new_york = Time::Location.load "America/New_York"
+      vt = VirtualTime.new second: 42, location: new_york
+      from = Time.utc 2017, 11, 5, 5, 59, 59
+
+      vt.succ(from).should eq vt.succ(from.in new_york)
+      vt.succ(from).should eq Time.utc(2017, 11, 5, 6, 0, 42)
+    end
+
+    it "resets the finer fields inside a fall-back's repeated hour" do
+      # Regression: the seeds `#succ` re-asks from were rebuilt from the wall
+      # clock, which inside a fold names two instants -- and the wrong one of
+      # them was dropped, leaving the nanosecond at what `from` read
+      berlin = Time::Location.load "Europe/Berlin"
+      from = Time.unix(1477787670).in berlin # 2016-10-30 02:34:30 +02:00
+      VirtualTime.new(second: 3).succ(from).should eq Time.unix(1477787703).in(berlin)
+
+      new_york = Time::Location.load "America/New_York"
+      from = Time.unix(1667714400).in new_york # 2022-11-06 01:00:00 -05:00
+      VirtualTime.new(second: 10).succ(from).should eq Time.unix(1667714410).in(new_york)
+    end
+
+    it "never answers before the hint under strict: false inside a fall-back" do
+      # Regression: the hint's wall clock was rebuilt as the earlier of its
+      # two occurrences, an hour before a hint standing in the later one
+      new_york = Time::Location.load "America/New_York"
+      hint = Time.unix(1541311200).in new_york # 2018-11-04 01:00:00 -05:00
+      VirtualTime.new.to_time(hint, false).should eq hint
+    end
+
+    it "searches a year it moved on to from its start" do
+      # Regression: the months before the hint's own were never asked about in
+      # the year the search moved on to
+      vt = VirtualTime.new year: 2006..2008, month: 2..9, day: 31
+      vt.to_time(Time.utc(2005, 9, 18)).should eq Time.utc(2006, 3, 31)
+
+      vt = VirtualTime.new year: 2026..2027, day: -9..21
+      vt.succ(Time.utc(2025, 10, 18)).should eq Time.utc(2026, 2, 20)
+
+      # ... which for a rule whose years then run out was every match there is
+      vt = VirtualTime.new year: 9999, day: -9..21
+      vt.to_time(Time.utc(9996, 10, 18)).should eq Time.utc(9999, 2, 20)
+    end
+
+    it "tries the months after one that cannot hold the day once the year moved on" do
+      # Regression: restarting the new year from its top was abandoned when
+      # the first allowed month had no such day, stepping over March
+      vt = VirtualTime.new year: [2021, 2023], month: 2..5, day: -29
+      vt.to_time(Time.utc(2022, 3, 21)).should eq Time.utc(2023, 3, 3)
+    end
+
+    it "starts a day whose midnight a DST gap swallowed where the gap ends" do
+      # Regression: `#succ` kept `from`'s clock on such a day
+      sao_paulo = Time::Location.load "America/Sao_Paulo"
+      from = Time.local 2014, 10, 18, 12, 0, 0, location: sao_paulo
+      VirtualTime.new(day: 19).succ(from).should eq Time.local(2014, 10, 19, 1, 0, 0, location: sao_paulo)
+    end
+
+    it "walks past a day a DST gap swallowed whole" do
+      # Regression: Samoa had no 2011-12-30, and a day walk onto it came back
+      # to the instant it started from until the attempts ran out
+      apia = Time::Location.load "Pacific/Apia"
+      vt = VirtualTime.new year: 2008.step(to: 2016, by: 3), day_of_week: 5, location: apia
+
+      expected = Time.local 2014, 1, 3, 0, 0, 0, location: apia
+      vt.to_time(Time.local(2011, 12, 29, 0, 0, 0, location: apia)).should eq expected
+      vt.to_time(Time.local(2011, 12, 24, 19, 0, 59, location: apia), false).year.should eq 2014
+    end
+
+    it "passes over ISO years too short for a negative week" do
+      # Regression: anchoring to a week before the year's first ran off the
+      # calendar in year 1
+      vt = VirtualTime.new week: -53
+      vt.to_time(Time.utc(1, 1, 5)).should eq Time.utc(3, 12, 29)
+      vt.to_time(Time.utc(2001, 1, 5)).should eq Time.utc(2003, 12, 29)
+    end
+
+    it "carries a Time's location over in .from_time" do
+      tokyo = Time::Location.load "Asia/Tokyo"
+      time = Time.local 2024, 6, 1, 12, 0, 0, location: tokyo
+
+      vt = VirtualTime.from_time time
+      vt.location.should eq tokyo
+      vt.matches?(time.to_utc).should be_true
+    end
+
+    it "handles a stepped range with a step of Int32::MIN" do
+      extreme = 10.step to: 0, by: Int32::MIN
+      VirtualTime::RangeHelper.count(extreme).should eq 1
+      VirtualTime::RangeHelper.smallest(extreme).should eq 10
+    end
+
+    it "writes a fixed location under a name YAML can load back" do
+      # Regression: a custom name was written as it was, and either failed to
+      # load or loaded as whatever zone the database knows by that name
+      {Time::Location.fixed("FOO", 5400), Time::Location.fixed("CET", 7200), Time::Location.fixed(-3661)}.each do |location|
+        vt = VirtualTime.new hour: 1, location: location
+        loaded = VirtualTime.from_yaml(vt.to_yaml).location.not_nil!
+
+        loaded.fixed?.should be_true
+        loaded.zones.first.offset.should eq location.zones.first.offset
+      end
+    end
+
     it "handles extreme descending stepped ranges without overflow" do
       extreme = Int32::MAX.step(to: Int32::MIN, by: -1)
       VirtualTime::RangeHelper.smallest(extreme).should eq Int32::MIN

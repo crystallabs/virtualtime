@@ -128,25 +128,44 @@ class VirtualTime
     # The fields are read directly rather than through their getters: a getter
     # hands out a copy of a stepped range, and `#adjust_value` makes its own
     # copy to iterate anyway -- this is the hot path, and one copy is enough.
-    matches?(@year, time.year, 10_000, b_default: other) &&
-      matches?(@month, time.month, 13, b_default: other) &&
-      matches?(@day, time.day, concrete ? TimeHelper.days_in_month(time) + 1 : nil, b_default: other) &&
-      matches?(@week, TimeHelper.week(time), concrete ? TimeHelper.weeks_in_year(time) + 1 : nil, b_default: other) &&
-      matches?(@day_of_week, TimeHelper.day_of_week(time), 8, b_default: other) &&
-      matches?(@day_of_year, TimeHelper.day_of_year(time), concrete ? TimeHelper.days_in_year(time) + 1 : nil, b_default: other)
+    #
+    # What each field is held against is worked out in a block, and only for a
+    # field that is set: the ISO week, the day of the year and the lengths they
+    # are sized by each cost a calendar computation, and a rule naming only a
+    # time of day would otherwise pay for all of them on every match.
+    field_matches?(@year, concrete, other) { {time.year, 10_000} } &&
+      field_matches?(@month, concrete, other) { {time.month, 13} } &&
+      field_matches?(@day, concrete, other) { {time.day, concrete ? TimeHelper.days_in_month(time) + 1 : nil} } &&
+      field_matches?(@week, concrete, other) { {TimeHelper.week(time), concrete ? TimeHelper.weeks_in_year(time) + 1 : nil} } &&
+      field_matches?(@day_of_week, concrete, other) { {TimeHelper.day_of_week(time), 8} } &&
+      field_matches?(@day_of_year, concrete, other) { {TimeHelper.day_of_year(time), concrete ? TimeHelper.days_in_year(time) + 1 : nil} }
+  end
+
+  # Matches one field against the value and max the block works out.
+  #
+  # An unset field held against an actual `Time` answers `#default_match?`
+  # whatever the time reads there -- a `Time` has no unconstrained or empty
+  # fields for `#matches_adjusted?` to weigh -- so the block is never run.
+  @[AlwaysInline]
+  private def field_matches?(a, concrete : Bool, other : Bool, &) : Bool
+    return default_match? if concrete && a.nil?
+
+    b, max = yield
+    matches? a, b, max, b_default: other
   end
 
   # Returns whether `VirtualTime` matches the time part of specified time
   def matches_time?(time : TimeOrVirtualTime = Time.local)
     time = adjust_location time
     other = time.is_a?(Time) ? default_match? : time.default_match?
+    concrete = time.is_a? Time
 
-    # Read directly, as in `#matches_date?`
-    matches?(@hour, time.hour, 24, b_default: other) &&
-      matches?(@minute, time.minute, 60, b_default: other) &&
-      matches?(@second, time.second, 60, b_default: other) &&
-      matches?(@millisecond, time.millisecond, 1_000, b_default: other) &&
-      matches?(@nanosecond, time.nanosecond, 1_000_000_000, b_default: other)
+    # Read directly, and only where set, as in `#matches_date?`
+    field_matches?(@hour, concrete, other) { {time.hour, 24} } &&
+      field_matches?(@minute, concrete, other) { {time.minute, 60} } &&
+      field_matches?(@second, concrete, other) { {time.second, 60} } &&
+      field_matches?(@millisecond, concrete, other) { {time.millisecond, 1_000} } &&
+      field_matches?(@nanosecond, concrete, other) { {time.nanosecond, 1_000_000_000} }
   end
 
   # Performs matching between VirtualTime and other supported types
@@ -157,7 +176,22 @@ class VirtualTime
   # side, and only differs when matching against another `VirtualTime` that
   # was built with a different one.
   def matches?(a, b, max = nil, a_default : Bool = default_match?, b_default : Bool = default_match?) : Bool
-    matches_adjusted? adjust_value(a, max), adjust_value(b, max), a_default, b_default
+    matches_adjusted? adjust_for_match(a, max), adjust_for_match(b, max), a_default, b_default
+  end
+
+  # `#adjust_value` for matching, which asks about membership and never about
+  # order: a list is not sorted and a stepped range is not copied, so that a
+  # match allocates nothing unless a negative value has to be resolved.
+  @[AlwaysInline]
+  private def adjust_for_match(a, max)
+    case a
+    when Array(Int32), Set(Int32)
+      max && a.any?(&.<(0)) ? a.map { |e| e < 0 ? max + e : e } : a
+    when Steppable::StepIterator(Int32, Int32, Int32)
+      max && (a.current < 0 || a.limit < 0) ? adjust_value(a, max) : a
+    else
+      adjust_value a, max
+    end
   end
 
   # Matching proper, on two values `#adjust_value` has already normalized.
@@ -228,6 +262,10 @@ class VirtualTime
         # the bound still answers true, and past it the comparison is refused
         # rather than left to burn hundreds of millions of calls -- answering
         # `false` for values never asked about would be silently wrong.
+        # This is the one place a stepped range is walked, and walking one
+        # consumes it -- so it is a copy that gets walked.
+        a = RangeHelper.restart a
+
         if (count = RangeHelper.count(a)) && count > MAX_PROC_SCAN
           scanned = 0
           a.each do |e|
@@ -455,9 +493,46 @@ class VirtualTime
       # counting back from a month's end names a day that is out by one, the
       # refined spec reads as later than the first pass, and the restart is
       # thrown away along with the finer fields it was to reset.
+      probe = restarted
       if refined[:month] != restarted.month
         resized = month_start_like refined, restarted
-        refined = materialize_fields resized, carry, strict if resized
+        if resized
+          probe = resized
+          refined = materialize_fields resized, carry, strict
+        end
+      end
+
+      # The month the restart reached may not hold the day at all -- `-29` in
+      # a 28-day February -- and the months after it, still ahead of what the
+      # first pass found, are then where the earliest match is. They are asked
+      # in turn; giving up at the first would throw the restart away and step
+      # over every one of them. Only within the year the restart is about,
+      # though: running on into the next would answer from there, and leave
+      # the months of this one that precede the hint's own unasked for good --
+      # `#materialize_to_time` starts such a year over from its top instead.
+      12.times do
+        break if day_fits_month? refined[:day], refined[:month], refined[:year], strict
+        break unless refined[:year] == restarted.year
+
+        following =
+          if refined[:month] == probe.month
+            break if probe.month == 12
+            Time.utc probe.year, probe.month + 1, 1, probe.hour, probe.minute, probe.second, nanosecond: probe.nanosecond
+          else
+            month_start_like refined, probe
+          end
+        break unless following
+
+        moved =
+          begin
+            materialize_fields following, carry, strict
+          rescue ArgumentError
+            nil
+          end
+        break unless moved
+
+        probe = following
+        refined = moved
       end
 
       # A negative `#day` names a position counted back from a month's end, and
@@ -623,7 +698,12 @@ class VirtualTime
   # Materializes time part of current VT
   # How many times a `#millisecond` and a `#nanosecond` rule are played off
   # against each other before the pair is taken as settled.
-  MAX_SUBSECOND_PASSES = 4
+  #
+  # A pass can move the millisecond on by as little as one, and the pair may
+  # have to wrap into the next second once before it meets -- so two seconds'
+  # worth of milliseconds is what settling can take. Stopping short hands back
+  # a nanosecond neither rule allows, and the search then leaves the day.
+  MAX_SUBSECOND_PASSES = 2100
 
   def materialize_time_with_hint(time : Time = Time.local.at_beginning_of_minute, carry = 0, strict = true)
     _nanosecond, carry = materialize(nanosecond, time.nanosecond + carry, 0, 1_000_000_000, strict)
@@ -706,7 +786,13 @@ class VirtualTime
         # Only the carry depends on `max` -- the replacement itself is what
         # `strict` asks for, the way the `Range` and `Enumerable` cases below
         # already do it regardless of `max`.
-        carry += 1 if max && wanted > allowed
+        #
+        # A value below the field's floor -- `day: -29` sized by a 28-day
+        # February comes to 0 -- names nothing in this month, and the carry is
+        # what moves the search on to the next. Where `wanted` has itself just
+        # wrapped, that move is already made: carrying again would skip the
+        # very month the value was to be tried in.
+        carry += 1 if max && wanted > allowed && !(carry > 0 && allowed < min)
         wanted = allowed
       end
     in Range(Int32, Int32)
@@ -940,8 +1026,14 @@ class VirtualTime
     # a neighbouring one, which depending on the zone can even read as the day
     # before. Neither is the day the walk asked for. What that day does hold at
     # or after the missing clock is the instant the gap ends.
-    return shifted if shifted.hour == time.hour && shifted.minute == time.minute &&
-                      shifted.second == time.second && shifted.nanosecond == time.nanosecond
+    #
+    # The date is checked along with the clock: where a gap swallows a whole
+    # day -- Samoa had no 30th of December 2011 -- the neighbouring wall clock
+    # can be the very same time of day one date short, which for a step of one
+    # day is the instant the walk started from, and it would never move again.
+    wanted_date = Time.utc(time.year, time.month, time.day).shift days: days
+    return shifted if TimeHelper.reads_as?(shifted, wanted_date.year, wanted_date.month, wanted_date.day,
+                        time.hour, time.minute, time.second) && shifted.nanosecond == time.nanosecond
 
     gap_end_near(shifted) || shifted
   end
@@ -963,18 +1055,13 @@ class VirtualTime
       hint = hint.in loc
     end
 
-    time = materialize_to_time hint, strict
-
-    # The time of day the hint itself asks for, kept aside for the walks below.
+    # The second value is the time of day the hint itself asks for -- the spec
+    # of materialization's first pass -- kept aside for the walks below.
     # Materialization can be driven off it -- a date that cannot hold the wall
     # clock, or one the day/month rules reject, sends it looking from somewhere
     # else -- and what it settles on then answers a question about a date the
     # walk is about to leave behind.
-    wanted = begin
-      materialize_spec hint, strict: strict
-    rescue ArgumentError
-      spec_of time
-    end
+    time, wanted = materialize_to_time_and_spec hint, strict
 
     # An unconstrained field is filled from the hint, and materialization may
     # have carried that value forward to keep the answer at or after the hint
@@ -1027,7 +1114,7 @@ class VirtualTime
       # years has nowhere else to go, and `#to_time` answers in the past for it
       # either way -- refusing that answer here only sends the loop crawling
       # forward from a date it has already found.
-      time = with_time_of_day(dated, hint) || dated
+      time = later_fold_from with_time_of_day(dated, hint) || dated, hint
     end
 
     loop do
@@ -1182,11 +1269,26 @@ class VirtualTime
         # time of day back in -- an `hour` a DST gap swallowed on the date
         # wanted would send the answer to another month entirely.
         dated = (finder ||= date_only).to_time day_start(next_day) || next_day, true
-        time = with_time_of_day(dated, hint) || dated
+        time = later_fold_from with_time_of_day(dated, hint) || dated, hint
       end
     end
 
     time
+  end
+
+  # Returns the later of the two instants sharing `time`'s wall clock where a
+  # DST fall-back repeats it and `time` is the one behind `floor` -- the
+  # counterpart of `#prefer_earlier_fold`. A wall clock rebuilt from its fields
+  # comes back as whichever occurrence `Time.local` favours, and for a hint
+  # standing in the second one that is an answer before the hint.
+  private def later_fold_from(time : Time, floor : Time) : Time
+    return time unless time < floor
+
+    fold = TimeHelper.dst_fold_at time
+    return time unless fold > Time::Span.zero
+
+    later = time + fold
+    later >= floor && TimeHelper.same_wall_clock?(later, time) ? later : time
   end
 
   # Returns whether a `#week`, `#day_of_week` or `#day_of_year` rule is set --
@@ -1348,8 +1450,13 @@ class VirtualTime
     year = time.calendar_week[0]
 
     # An anchor a year later is (nearly) a year in the future, so at most a
-    # couple of them can precede `time`.
-    3.times do |attempt|
+    # couple of them can precede `time`. Years that hold no allowed week at all
+    # are passed over without counting: a 53rd week comes round within seven
+    # years, and the wider bound is only there to stop at the calendar's end.
+    attempts = 0
+    own_year = year
+
+    while attempts < 3 && year <= 9999 && year - own_year < 12
       # ISO week 1 is the week containing Jan 4
       jan4 = Time.local(year, 1, 4, location: time.location)
       week1_monday = jan4.shift days: -(jan4.day_of_week.to_i - 1)
@@ -1357,8 +1464,16 @@ class VirtualTime
       # about a later one from `time`'s own week number would step over every
       # allowed week before it -- which is exactly what a list holding a
       # negative week does, that resolving to 52 in one year and 53 in the next.
-      from_week = attempt.zero? ? time.calendar_week[1] : 1
-      target_week, _ = materialize(week, from_week, 0, TimeHelper.weeks_in_iso_year(year, time.location) + 1, strict, variable_max: true)
+      from_week = year == own_year ? time.calendar_week[1] : 1
+      target_week, _ = materialize(week, from_week, 0, TimeHelper.weeks_in_iso_year(year) + 1, strict, variable_max: true)
+      # A week counted back from the end of a year too short to hold it --
+      # `-53` in a 52-week year -- names nothing in this one. Anchoring to it
+      # anyway lands a week before the year's first, which is merely in the
+      # past for most years and off the calendar altogether for year 1.
+      if target_week < 1
+        year += 1
+        next
+      end
       # Walk days with calendar arithmetic and rebuild the value with the
       # already-materialized time-of-day, so that neither the walk itself
       # nor DST transitions disturb the time part.
@@ -1367,6 +1482,7 @@ class VirtualTime
 
       return candidate if candidate >= time
 
+      attempts += 1
       year += 1
     end
 
@@ -1397,12 +1513,21 @@ class VirtualTime
   # transition leaves a gap of local times that never occur, and `Time.local`
   # silently resolves those to a neighbouring instant whose fields are no
   # longer the ones materialized. Those retry from just past the gap.
-  private def materialize_to_time(hint : Time, strict : Bool) : Time # ameba:disable Metrics/CyclomaticComplexity
+  private def materialize_to_time(hint : Time, strict : Bool) : Time
+    materialize_to_time_and_spec(hint, strict)[0]
+  end
+
+  # :ditto: along with the spec the hint itself materialized to, before any
+  # retry moved the search elsewhere -- `#to_time` needs both, and working the
+  # spec out a second time costs as much as the first.
+  private def materialize_to_time_and_spec(hint : Time, strict : Bool) # ameba:disable Metrics/CyclomaticComplexity
     original_hint = hint
+    first_spec = nil
     tries = 0
 
     loop do
       timespec = materialize_spec hint, strict: strict
+      first_spec ||= timespec
       _year, _month, _day = timespec[:year], timespec[:month], timespec[:day]
 
       # A year or month outside `Time`'s own range is not something another
@@ -1431,7 +1556,7 @@ class VirtualTime
             end
           end
 
-          return time
+          return {time, first_spec}
         end
 
         tries += 1
@@ -1463,7 +1588,14 @@ class VirtualTime
       # until the attempts ran out. Only a pass that stayed in the hint's own
       # month has nothing to re-size and has to move on.
       hint =
-        if _month == hint.month && _year == hint.year
+        if _year > hint.year && _year <= 9999
+          # The year itself moved on, and the month this pass names in it is
+          # only the hint's own carried over -- every month before it in the
+          # new year is still unasked about. Start that year from its top:
+          # re-sizing in the month named would step over all of them, and for
+          # a rule whose years then run out, over the only matches there are.
+          Time.local _year, 1, 1, location: hint.location
+        elsif _month == hint.month && _year == hint.year
           # Moving on to a later month, where the hint's own clock has nothing
           # left to say: carrying it there would floor every constrained
           # time-of-day field at it in a month it was never about, and the day
@@ -1524,10 +1656,21 @@ class VirtualTime
     location = time.location
 
     [
-      Time.local(time.year, time.month, time.day, 0, 0, 0, location: location),
-      Time.local(time.year, time.month, 1, 0, 0, 0, location: location),
-      Time.local(time.year, 1, 1, 0, 0, 0, location: location),
+      first_instant_of(time.year, time.month, time.day, location),
+      first_instant_of(time.year, time.month, 1, location),
+      first_instant_of(time.year, 1, 1, location),
     ].select &.>=(floor)
+  end
+
+  # Returns the first instant the given date holds: its midnight, or -- where
+  # a DST gap swallowed that, as São Paulo's used to -- the instant the gap
+  # ends. `Time.local` would resolve the missing midnight to a neighbouring
+  # wall clock instead, which can read as late on the day before.
+  private def first_instant_of(year : Int32, month : Int32, day : Int32, location : Time::Location) : Time
+    midnight = Time.local year, month, day, 0, 0, 0, location: location
+    return midnight if TimeHelper.reads_as? midnight, year, month, day, 0, 0, 0
+
+    gap_end_near(midnight) || midnight
   end
 
   # :ditto: down to the second `time` falls in, and dropping any that is not
@@ -1536,13 +1679,16 @@ class VirtualTime
   # the minute is zero -- are asked about once, since each seed costs a
   # `#to_time`.
   private def clock_unit_starts(time : Time, floor : Time) : Array(Time)
-    location = time.location
+    # Stepped back from `time` itself rather than rebuilt from its wall clock:
+    # inside a DST fall-back the wall clock names two instants, and
+    # `Time.local` settles on one without regard to which of them `time` is --
+    # the other one lies outside `floor...time` and the seed would be dropped,
+    # leaving the finer fields at whatever the hint read.
+    second_start = time - time.nanosecond.nanoseconds
+    minute_start = second_start - time.second.seconds
+    hour_start = minute_start - time.minute.minutes
 
-    ([
-      Time.local(time.year, time.month, time.day, time.hour, time.minute, time.second, location: location),
-      Time.local(time.year, time.month, time.day, time.hour, time.minute, 0, location: location),
-      Time.local(time.year, time.month, time.day, time.hour, 0, 0, location: location),
-    ] + unit_starts(time, floor)).select { |start| floor <= start < time }.uniq!
+    ([second_start, minute_start, hour_start] + unit_starts(time, floor)).select { |start| floor <= start < time }.uniq!
   end
 
   # Returns the instant at which a DST gap around `resolved` ends, or nil when
@@ -1591,7 +1737,9 @@ class VirtualTime
   # Creates `VirtualTime` from `Time`.
   # This can be useful to produce a VT with values filled in quickly, and then set some fields to more interesting values rather than fixed integers.
   #
-  # Note that this copies all values from `Time` to `VirtualTime`, including week number, day of week, day of year.
+  # Note that this copies all values from `Time` to `VirtualTime`, including week number, day of week, day of year,
+  # and the `Time`'s location -- the values are that zone's reading of the instant, and without it the result
+  # would not match the same instant handed over in any other zone.
   # That results in a very fixed `VirtualTime` which is probably not useful unless some values are afterwards reset to nil or set to other VT-specific options.
   #
   # Millisecond and nanosecond values are copied from `Time` into `VirtualTime` only if options `milliseconds=` and `nanoseconds=` are set to true.
@@ -1609,7 +1757,8 @@ class VirtualTime
       minute: time.minute,
       second: time.second,
       millisecond: milliseconds ? time.millisecond : nil,
-      nanosecond: nanoseconds ? time.nanosecond : nil
+      nanosecond: nanoseconds ? time.nanosecond : nil,
+      location: time.location
   end
 
   # Convenience functions
@@ -1670,6 +1819,13 @@ class VirtualTime
   # Produces closest-next `Time` that matches the current VT, starting with `from` + 1 nanosecond onwards.
   # (Because it always finds the "next" time, the default value is `at_end_of_minute` (:99).)
   def succ(from : Time = Time.local.at_end_of_minute)
+    # Read in the rule's own zone, as `#to_time` reads its hint: the fall-back
+    # handling below asks about the offsets around `from`, and those are only
+    # the ones that matter in the zone the rule is matched in.
+    if (loc = location) && from.location != loc
+      from = from.in loc
+    end
+
     floor = from + 1.nanosecond
     time = to_time floor
 
@@ -1827,9 +1983,13 @@ class VirtualTime
     #
     # A year has 53 weeks when it begins on a Thursday, or when it is a leap
     # year beginning on a Wednesday. 2020 was such a year.
-    def self.weeks_in_iso_year(year : Int, location : Time::Location) : Int32
+    #
+    # `location` is accepted for compatibility and has no say: which week a
+    # calendar date falls in does not depend on the zone it is read in, and
+    # building the date in UTC spares a zone lookup on the matching hot path.
+    def self.weeks_in_iso_year(year : Int, location : Time::Location? = nil) : Int32
       # December 28 is always in the last ISO week of its own year
-      Time.local(year, 12, 28, location: location).calendar_week[1]
+      Time.utc(year, 12, 28).calendar_week[1]
     end
 
     # Returns the number of weeks (52 or 53) in the ISO year that `time` falls in.
@@ -2145,7 +2305,7 @@ class VirtualTime
       # left operand decides a Crystal arithmetic result's type -- so it is
       # the one promoted. The result itself lies between the bounds and fits.
       last = value.exclusive ? value.limit.to_i64 + 1 : value.limit.to_i64
-      (value.current + ((value.current.to_i64 - last) // -step) * step).to_i32
+      (value.current + ((value.current.to_i64 - last) // -step.to_i64) * step).to_i32
     end
 
     # Returns the smallest value the stepped range yields that is at least
@@ -2193,7 +2353,7 @@ class VirtualTime
         first, last = smallest(value), largest(value)
         return 0_i64 unless first && last
 
-        (last.to_i64 - first) // value.step.abs + 1
+        (last.to_i64 - first) // value.step.to_i64.abs + 1
       end
     end
 
@@ -2349,7 +2509,34 @@ class VirtualTime
   # A custom to/from YAML converter for Time::Location.
   class TimeLocationConverter
     def self.to_yaml(value : Time::Location, yaml : YAML::Nodes::Builder)
-      yaml.scalar value.name
+      yaml.scalar loadable_name(value)
+    end
+
+    # Returns a name `.load` reads back as a location that keeps `value`'s
+    # time.
+    #
+    # A `Time::Location.fixed` can be given any name at all, and one the zone
+    # database does not know -- or knows as something else -- would write a
+    # document that cannot be loaded, or that loads as a different zone. Those
+    # are written as their offset instead: the label is lost, the rule is not.
+    private def self.loadable_name(value : Time::Location) : String
+      return value.name unless value.fixed? && !value.utc? && !value.local?
+
+      offset = value.zones.first.offset
+      loaded = begin
+        load value.name
+      rescue Time::Location::InvalidLocationNameError | ArgumentError
+        nil
+      end
+      return value.name if loaded && loaded.fixed? && loaded.zones.first.offset == offset
+
+      sign = offset < 0 ? '-' : '+'
+      hours, rest = offset.abs.divmod 3600
+      minutes, seconds = rest.divmod 60
+      String.build do |io|
+        io << sign << hours.to_s.rjust(2, '0') << ':' << minutes.to_s.rjust(2, '0')
+        io << ':' << seconds.to_s.rjust(2, '0') unless seconds == 0
+      end
     end
 
     def self.from_yaml(value : String | IO) : Time::Location
