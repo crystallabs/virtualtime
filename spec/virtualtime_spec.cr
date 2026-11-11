@@ -1022,10 +1022,10 @@ describe VirtualTime do
       {VirtualTime.new(day_of_week: 3, minute: 43, second: 0), Time.utc(2022, 7, 6, 8, 43)},
       {VirtualTime.new(week: 30, minute: 43, second: 0), Time.utc(2022, 7, 25, 8, 43)},
       {VirtualTime.new(day_of_year: 200, minute: 43, second: 0), Time.utc(2022, 7, 19, 8, 43)},
-    }.each do |(vt, expected)|
-      vt.nanosecond = 0
-      vt.matches?(expected).should be_true
-      vt.to_time(Time.utc(2022, 7, 5, 8, 54, 0)).should eq expected
+    }.each do |(rule, expected)|
+      rule.nanosecond = 0
+      rule.matches?(expected).should be_true
+      rule.to_time(Time.utc(2022, 7, 5, 8, 54, 0)).should eq expected
     end
   end
 
@@ -1398,9 +1398,9 @@ describe VirtualTime do
        Time.utc(2020, 1, 5, 9, 0, 0), Time.utc(2020, 1, 10, 5, 0, 0)},
       {VirtualTime.new(minute: 30..50, second: [7, 40], nanosecond: 0),
        Time.utc(2020, 1, 1, 0, 10, 20), Time.utc(2020, 1, 1, 0, 30, 7)},
-    }.each do |(vt, hint, expected)|
-      vt.matches?(expected).should be_true
-      vt.to_time(hint).should eq expected
+    }.each do |(rule, hint, expected)|
+      rule.matches?(expected).should be_true
+      rule.to_time(hint).should eq expected
     end
 
     # An unconstrained field still takes the hint's value, as documented
@@ -3033,7 +3033,7 @@ describe VirtualTime do
       # load or loaded as whatever zone the database knows by that name
       {Time::Location.fixed("FOO", 5400), Time::Location.fixed("CET", 7200), Time::Location.fixed(-3661)}.each do |location|
         vt = VirtualTime.new hour: 1, location: location
-        loaded = VirtualTime.from_yaml(vt.to_yaml).location.not_nil!
+        loaded = VirtualTime.from_yaml(vt.to_yaml).location.should_not be_nil
 
         loaded.fixed?.should be_true
         loaded.zones.first.offset.should eq location.zones.first.offset

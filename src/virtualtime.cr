@@ -6,7 +6,7 @@ end
 
 class VirtualTime
   VERSION_MAJOR    =  1
-  VERSION_MINOR    = 11
+  VERSION_MINOR    = 12
   VERSION_REVISION =  0
   VERSION          = [VERSION_MAJOR, VERSION_MINOR, VERSION_REVISION].join '.'
 
@@ -2520,7 +2520,7 @@ class VirtualTime
     # document that cannot be loaded, or that loads as a different zone. Those
     # are written as their offset instead: the label is lost, the rule is not.
     private def self.loadable_name(value : Time::Location) : String
-      return value.name unless value.fixed? && !value.utc? && !value.local?
+      return value.name if !value.fixed? || value.utc? || value.local?
 
       offset = value.zones.first.offset
       loaded = begin
