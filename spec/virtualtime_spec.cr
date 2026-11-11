@@ -2958,6 +2958,19 @@ describe VirtualTime do
       VirtualTime.new(second: 10).succ(from).should eq Time.unix(1667714410).in(new_york)
     end
 
+    it "starts an hour a DST gap ends part way through where the gap ends" do
+      # Regression: Lord Howe's clocks go from 02:00 straight to 02:30, and
+      # the seed for the top of the hour landed before the gap and was dropped
+      lord_howe = Time::Location.load "Australia/Lord_Howe"
+      from = Time.local 2025, 10, 5, 1, 56, 0, location: lord_howe
+      VirtualTime.new(hour: 2).succ(from).should eq Time.local(2025, 10, 5, 2, 30, 0, location: lord_howe)
+    end
+
+    it "refuses an unknown location in YAML with an ArgumentError" do
+      expect_raises(ArgumentError, /Invalid location/) { VirtualTime.from_yaml "hour: 1\nlocation: Nowhere/Land\n" }
+      expect_raises(ArgumentError, /Invalid location/) { VirtualTime.from_yaml "hour: 1\nlocation: '-25:00'\n" }
+    end
+
     it "never answers before the hint under strict: false inside a fall-back" do
       # Regression: the hint's wall clock was rebuilt as the earlier of its
       # two occurrences, an hour before a hint standing in the later one

@@ -1687,8 +1687,19 @@ class VirtualTime
     second_start = time - time.nanosecond.nanoseconds
     minute_start = second_start - time.second.seconds
     hour_start = minute_start - time.minute.minutes
+    starts = [second_start, minute_start, hour_start]
 
-    ([second_start, minute_start, hour_start] + unit_starts(time, floor)).select { |start| floor <= start < time }.uniq!
+    # Stepping back to the top of the hour can cross a DST gap that ends part
+    # way through it -- Lord Howe's clocks go from 02:00 straight to 02:30 --
+    # and lands on the far side, in the hour before. What the hour holds
+    # first is then the instant the gap ends.
+    unless hour_start.hour == time.hour && hour_start.minute == 0
+      if gap_end = gap_end_near hour_start
+        starts << gap_end
+      end
+    end
+
+    (starts + unit_starts(time, floor)).select { |start| floor <= start < time }.uniq!
   end
 
   # Returns the instant at which a DST gap around `resolved` ends, or nil when
@@ -2565,6 +2576,11 @@ class VirtualTime
       end
 
       Time::Location.load name
+    rescue e : Time::Location::InvalidLocationNameError | Time::Location::InvalidTimezoneOffsetError
+      # Neither is an `ArgumentError`, which is what every other value this
+      # file cannot read is refused with -- and what a caller guarding a load
+      # is watching for.
+      raise ArgumentError.new("Invalid location #{name.inspect} (#{e.message})")
     end
   end
 
