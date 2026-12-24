@@ -2460,6 +2460,14 @@ class VirtualTime
     end
   end
 
+  # Returns the node `node` stands for: the one it was anchored to if it is a
+  # YAML alias, itself otherwise. The converters below are handed raw nodes.
+  protected def self.anchored(node : YAML::Nodes::Node) : YAML::Nodes::Node
+    return node unless node.is_a?(YAML::Nodes::Alias)
+
+    node.value || node.raise "Unknown YAML alias"
+  end
+
   # A custom to/from YAML converter for VirtualTime.
   class VirtualConverter
     def self.to_yaml(value : VirtualTime::Virtual, yaml : YAML::Nodes::Builder)
@@ -2499,6 +2507,7 @@ class VirtualTime
     end
 
     def self.from_yaml(value : YAML::ParseContext, node : YAML::Nodes::Node) : VirtualTime::Virtual
+      node = VirtualTime.anchored node
       unless node.is_a?(YAML::Nodes::Scalar)
         node.raise "Expected scalar, not #{node.class}"
       end
@@ -2578,6 +2587,7 @@ class VirtualTime
     end
 
     def self.from_yaml(value : YAML::ParseContext, node : YAML::Nodes::Node) : Time::Location
+      node = VirtualTime.anchored node
       unless node.is_a?(YAML::Nodes::Scalar)
         node.raise "Expected scalar, not #{node.class}"
       end

@@ -3168,4 +3168,20 @@ describe VirtualTime do
       r.should be_false
     end
   end
+
+  it "reads YAML aliases in fields and locations" do
+    yaml = <<-YAML
+      - hour: &h 9..12
+        location: &zone Asia/Tokyo
+      - hour: *h
+        location: *zone
+      YAML
+    first, second = Array(VirtualTime).from_yaml yaml
+    second.should eq first
+    second.hour.should eq 9..12
+    second.location.should eq Time::Location.load("Asia/Tokyo")
+  end
+end
+
+describe "VirtualTime regressions" do
 end
