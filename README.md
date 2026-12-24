@@ -297,6 +297,14 @@ bygone year) produces an empty iterator rather than raising, the same way an
 iterator ends once no further match exists. Use `#succ` when you want an
 `ArgumentError` for a rule that cannot produce a match.
 
+To find out how long a rule goes on matching from a time that matches, use `#match_end`:
+
+```cr
+vt = VirtualTime.new(hour: 9..12)
+vt.match_end(Time.utc(2024, 1, 15, 10, 30)) # => 2024-01-15 12:59:59.999999999 UTC
+vt.match_end(Time.utc(2024, 1, 15, 14))     # => nil
+```
+
 Here are examples for both cases:
 
 ```cr
