@@ -2159,11 +2159,20 @@ class VirtualTime
     # on the 28th of that month rather than on its 1st. Re-asking from the
     # start of the unit the answer fell in brings it back down, and a few
     # rounds of it settle, each seed being coarser than the detail it corrects.
+    #
+    # A seed is asked about once: later rounds name mostly the same ones, whose
+    # answers were either taken or turned down for being no earlier than one
+    # already in hand -- and what is in hand only ever gets earlier.
     def self.refine_earliest(best : Time, floor : Time, passes : Int32, seeds : Time -> Array(Time), & : Time -> Time?) : Time
+      asked = [] of Time
+
       passes.times do
         improved = false
 
         seeds.call(best).each do |seed|
+          next if asked.includes? seed
+          asked << seed
+
           candidate = yield seed
           next unless candidate && floor <= candidate < best
 
