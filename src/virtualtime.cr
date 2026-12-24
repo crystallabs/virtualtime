@@ -1922,6 +1922,113 @@ class VirtualTime
     nil
   end
 
+  # Returns the last instant of the stretch of matching time that `time` is in,
+  # or nil if `time` does not match.
+  #
+  # An unconstrained field matches for every value of it, so a rule matches
+  # continuously for as long as its finest constrained field holds: `minute: 6`
+  # matches every instant of that minute, and `hour: 9..12` runs from 9:00 to
+  # the last nanosecond before 13:00. Where nothing finer than the date is
+  # named, the stretch runs to the end of the day; whether it goes on into the
+  # next is for the caller to ask.
+  #
+  # The answer is in `time`'s zone, whichever zone the rule is matched in. It
+  # may stop short of where the rule stops matching -- a proc is only taken at
+  # its word for one value at a time, and an hour a DST fall-back repeats is
+  # answered one pass at a time -- but never goes past it: where the instant
+  # after it matches, the stretch continues there.
+  def match_end(time : Time) : Time?
+    return unless matches? time
+
+    match_end_from(adjust_location(time), 0).in time.location
+  end
+
+  # Furthest a single matching stretch is followed across UTC offset changes.
+  # Two is already more than any zone puts inside one.
+  private MAX_MATCH_TRANSITIONS = 3
+
+  # `#match_end` for a `time` that matches and is in the rule's own zone.
+  private def match_end_from(time : Time, depth : Int32) : Time
+    hour, minute, second, nanosecond = last_matching_clock time
+
+    # How far the stretch reaches is a question about wall clocks, but the
+    # answer has to be an instant -- so the wall-clock distance is measured
+    # naively and added on. Where no transition falls inside, the two agree
+    # and the offset comes out unchanged; a rebuild through `Time.local`
+    # would instead have to guess which side of a fold to land on, and for a
+    # clock a gap swallowed it can land before `time` altogether.
+    span = Time.utc(time.year, time.month, time.day, hour, minute, second, nanosecond: nanosecond) -
+           Time.utc(time.year, time.month, time.day, time.hour, time.minute, time.second, nanosecond: time.nanosecond)
+    return time if span <= Time::Span.zero
+
+    ending = time + span
+    return ending if ending.offset == time.offset || depth >= MAX_MATCH_TRANSITIONS
+
+    # A transition falls inside. Whether the stretch carries on past it is
+    # settled by asking the rule about the clock on the far side: a fall-back
+    # that repeats matching time carries on, a gap that skips to a clock the
+    # rule refuses ends the stretch where the gap begins.
+    crossing = TimeHelper.transition_between time, ending
+    return ending unless crossing
+
+    matches?(crossing) ? match_end_from(crossing, depth + 1) : crossing - 1.nanosecond
+  end
+
+  # Returns the hour, minute, second and nanosecond up to which the rule
+  # matches without interruption from `time` on, within its day.
+  private def last_matching_clock(time : Time) : Tuple(Int32, Int32, Int32, Int32)
+    if last = last_in_run @nanosecond, time.nanosecond, 1_000_000_000
+      # The millisecond names an offset within the same second as well, rather
+      # than one the nanosecond is nested in, so both have to agree
+      if last_ms = last_in_run @millisecond, time.millisecond, 1_000
+        last = {last, last_ms * 1_000_000 + 999_999}.min
+      end
+      {time.hour, time.minute, time.second, last}
+    elsif last = last_in_run @millisecond, time.millisecond, 1_000
+      {time.hour, time.minute, time.second, last * 1_000_000 + 999_999}
+    elsif last = last_in_run @second, time.second, 60
+      {time.hour, time.minute, last, 999_999_999}
+    elsif last = last_in_run @minute, time.minute, 60
+      {time.hour, last, 59, 999_999_999}
+    else
+      {last_in_run(@hour, time.hour, 24) || 23, 59, 59, 999_999_999}
+    end
+  end
+
+  # Returns the largest value a field of `size` values allows with every value
+  # from `from` up to it allowed as well, or nil if the field allows all it can
+  # hold and so does not end a stretch at all. `from` is taken to be allowed.
+  #
+  # Read from the bounds, never by walking them: `nanosecond: 0..500_000_000`
+  # is one stretch of half a second, not five hundred million.
+  private def last_in_run(value : Virtual, from : Int32, size : Int32) : Int32?
+    case value = adjust_value value, size
+    in Nil, Bool
+      # `false` matches nothing, so there is no stretch it could be asked about
+      nil
+    in Int32, VirtualProc
+      from
+    in Array(Int32), Set(Int32)
+      last = last_consecutive value, from
+      last if last < size - 1 || !value.includes?(0) || last_consecutive(value, 0) < size - 1
+    in Range(Int32, Int32)
+      last = {RangeHelper.last(value) || from, size - 1}.min
+      last if value.begin > 0 || last < size - 1
+    in Steppable::StepIterator(Int32, Int32, Int32)
+      return from unless value.step == 1
+
+      last = {RangeHelper.largest(value) || from, size - 1}.min
+      last if value.current > 0 || last < size - 1
+    end
+  end
+
+  # Returns the last of the values following each other without a gap from
+  # `from` on. `list` is in order, as `#adjust_value` leaves it.
+  private def last_consecutive(list : Array(Int32) | Set(Int32), from : Int32) : Int32
+    list.each { |value| from = value if value == from + 1 }
+    from
+  end
+
   # Returns Iterator
   #
   # The first `Time` produced is the earliest match at or after `from`;

@@ -3181,6 +3181,66 @@ describe VirtualTime do
     second.hour.should eq 9..12
     second.location.should eq Time::Location.load("Asia/Tokyo")
   end
+
+  describe "#match_end" do
+    time = Time.utc 2024, 1, 15, 9, 20, 30, nanosecond: 5_500_000
+    day = Time.utc 2024, 1, 15
+    ns = 1.nanosecond
+
+    it "ends with the finest constrained field" do
+      VirtualTime.new.match_end(time).should eq day + 1.day - ns
+      VirtualTime.new(day: 15).match_end(time).should eq day + 1.day - ns
+      VirtualTime.new(hour: 9).match_end(time).should eq day + 10.hours - ns
+      VirtualTime.new(minute: 20).match_end(time).should eq day + 9.hours + 21.minutes - ns
+      VirtualTime.new(second: 30).match_end(time).should eq day + 9.hours + 20.minutes + 31.seconds - ns
+      VirtualTime.new(millisecond: 5).match_end(time).should eq time + 500.microseconds - ns
+      VirtualTime.new(millisecond: 5, nanosecond: 0..5_700_000).match_end(time).should eq time + 200.microseconds
+      VirtualTime.new(millisecond: 5, nanosecond: 0..9_000_000).match_end(time).should eq time + 500.microseconds - ns
+    end
+
+    it "answers nil for a time that does not match" do
+      VirtualTime.new(hour: 10).match_end(time).should be_nil
+      VirtualTime.new(hour: false).match_end(time).should be_nil
+    end
+
+    it "runs over consecutive values, however they are given" do
+      noon = day + 13.hours - ns
+      [8..12, 8...13, [8, 9, 10, 11, 12, 14], [12, 9, 11, 10], Set{9, 10, 11, 12}, (8..12).step(1), -16..-12, [-15, -14, -13, -12]].each do |hour|
+        VirtualTime.new(hour: hour).match_end(time).should eq noon
+      end
+      VirtualTime.new(hour: (9..21).step(3)).match_end(time).should eq day + 10.hours - ns
+      VirtualTime.new(hour: ->(h : Int32) { h < 12 }).match_end(time).should eq day + 10.hours - ns
+    end
+
+    it "does not let a field that allows everything end the stretch" do
+      [nil, true, 0..59, 0..-1, (0..59).step(1), (0..59).to_a].each do |minute|
+        VirtualTime.new(hour: 9, minute: minute).match_end(time).should eq day + 10.hours - ns
+      end
+      # Counted from the end, this is 10..59 and does end it
+      VirtualTime.new(hour: 8..12, minute: -50..59).match_end(time).should eq day + 10.hours - ns
+    end
+
+    it "reads the clock of the rule's own zone and answers in that of the time" do
+      rule = VirtualTime.new hour: 8..20
+      rule.location = Time::Location.load "Asia/Tokyo"
+      ending = rule.match_end(Time.utc(2024, 1, 15, 8)).should_not be_nil
+      ending.should eq Time.utc(2024, 1, 15, 12) - ns
+      ending.location.should eq Time::Location::UTC
+    end
+
+    it "follows a stretch across a DST transition only where it goes on" do
+      zagreb = Time::Location.load "Europe/Zagreb"
+      # 3:00 falls back to 2:00, so hour 2 comes twice and hours 1 to 3 last four
+      start = Time.local 2024, 10, 27, 1, location: zagreb
+      VirtualTime.new(hour: 2).match_end(start + 1.hour).should eq start + 2.hours - ns
+      VirtualTime.new(hour: 2).match_end(start + 2.hours).should eq start + 3.hours - ns
+      VirtualTime.new(hour: 1..3).match_end(start).should eq start + 4.hours - ns
+      # 2:00 jumps to 3:00, and minutes 0 to 30 of hour 1 to 2 end with hour 1
+      start = Time.local 2024, 3, 31, 1, location: zagreb
+      VirtualTime.new(hour: 1..2).match_end(start).should eq start + 1.hour - ns
+      VirtualTime.new(hour: 1..3).match_end(start).should eq start + 2.hours - ns
+    end
+  end
 end
 
 describe "VirtualTime regressions" do
