@@ -51,6 +51,11 @@ def shrink_case(
 end
 
 describe VirtualTime do
+  it "reports the version shard.yml declares" do
+    shard = YAML.parse File.read(File.join(__DIR__, "..", "shard.yml"))
+    VirtualTime::VERSION.should eq shard["version"].as_s
+  end
+
   it "can be initialized" do
     vt = VirtualTime.new
     vt.year.should be_nil
