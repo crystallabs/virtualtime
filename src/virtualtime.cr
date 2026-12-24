@@ -600,15 +600,15 @@ class VirtualTime
   # and being thrown away, restart and all.
   private def restart_hint(spec, index : Int32, hint : Time) : Time? # ameba:disable Metrics/CyclomaticComplexity
     year = spec[:year]
-    month = index < 1 ? restart_value(self.month, spec[:month], hint.month, 1) : spec[:month]
-    day = index < 2 ? restart_value(self.day, spec[:day], hint.day, 1) : spec[:day]
-    hour = index < 3 ? restart_value(self.hour, spec[:hour], hint.hour, 0) : spec[:hour]
-    minute = index < 4 ? restart_value(self.minute, spec[:minute], hint.minute, 0) : spec[:minute]
-    second = index < 5 ? restart_value(self.second, spec[:second], hint.second, 0) : spec[:second]
+    month = index < 1 ? restart_value(@month, spec[:month], hint.month, 1) : spec[:month]
+    day = index < 2 ? restart_value(@day, spec[:day], hint.day, 1) : spec[:day]
+    hour = index < 3 ? restart_value(@hour, spec[:hour], hint.hour, 0) : spec[:hour]
+    minute = index < 4 ? restart_value(@minute, spec[:minute], hint.minute, 0) : spec[:minute]
+    second = index < 5 ? restart_value(@second, spec[:second], hint.second, 0) : spec[:second]
     nanos =
-      if index < 6 && nanosecond.nil? && millisecond.nil?
+      if index < 6 && @nanosecond.nil? && @millisecond.nil?
         hint.nanosecond
-      elsif index < 6 && (restartable?(nanosecond) || restartable?(millisecond))
+      elsif index < 6 && (restartable?(@nanosecond) || restartable?(@millisecond))
         0
       else
         spec[:nanosecond]
@@ -681,8 +681,8 @@ class VirtualTime
 
   # Materializes date part of current VT
   def materialize_date_with_hint(time : Time = Time.local.at_beginning_of_minute, carry = 0, strict = true)
-    _day, carry = materialize(day, time.day + carry, 1, TimeHelper.days_in_month(time) + 1, strict, variable_max: true)
-    _month, carry = materialize(month, time.month + carry, 1, 13, strict)
+    _day, carry = materialize(@day, time.day + carry, 1, TimeHelper.days_in_month(time) + 1, strict, variable_max: true)
+    _month, carry = materialize(@month, time.month + carry, 1, 13, strict)
     # Years are not cyclic the way the fields under them are: one carried past
     # the last the calendar holds has nowhere to wrap to, and letting it wrap
     # anyway answers a question about year 10000 with year 1 -- thousands of
@@ -691,7 +691,7 @@ class VirtualTime
     if time.year + carry > 9999
       raise ArgumentError.new "no match at or after year #{time.year} exists within the calendar"
     end
-    _year, carry = materialize(year, time.year + carry, 1, 10_000, strict)
+    _year, carry = materialize(@year, time.year + carry, 1, 10_000, strict)
     {_day, _month, _year, carry}
   end
 
@@ -706,16 +706,16 @@ class VirtualTime
   MAX_SUBSECOND_PASSES = 2100
 
   def materialize_time_with_hint(time : Time = Time.local.at_beginning_of_minute, carry = 0, strict = true)
-    _nanosecond, carry = materialize(nanosecond, time.nanosecond + carry, 0, 1_000_000_000, strict)
+    _nanosecond, carry = materialize(@nanosecond, time.nanosecond + carry, 0, 1_000_000_000, strict)
     _nanosecond, carry = materialize_millisecond(_nanosecond, carry, strict)
 
     # Both name the same field of a `Time`, so folding the millisecond in can
     # name a nanosecond the nanosecond rule does not allow -- and the answer
     # then satisfies neither. Each pass only ever moves forward, so a few
     # settle the pair.
-    unless nanosecond.nil? || millisecond.nil?
+    unless @nanosecond.nil? || @millisecond.nil?
       MAX_SUBSECOND_PASSES.times do
-        refined, refined_carry = materialize(nanosecond, _nanosecond, 0, 1_000_000_000, strict)
+        refined, refined_carry = materialize(@nanosecond, _nanosecond, 0, 1_000_000_000, strict)
         break if refined == _nanosecond && refined_carry == 0
 
         _nanosecond = refined
@@ -723,9 +723,9 @@ class VirtualTime
         _nanosecond, carry = materialize_millisecond(_nanosecond, carry, strict)
       end
     end
-    _second, carry = materialize(second, time.second + carry, 0, 60, strict)
-    _minute, carry = materialize(minute, time.minute + carry, 0, 60, strict)
-    _hour, carry = materialize(hour, time.hour + carry, 0, 24, strict)
+    _second, carry = materialize(@second, time.second + carry, 0, 60, strict)
+    _minute, carry = materialize(@minute, time.minute + carry, 0, 60, strict)
+    _hour, carry = materialize(@hour, time.hour + carry, 0, 24, strict)
     {_nanosecond, _second, _minute, _hour, carry}
   end
 
@@ -739,10 +739,10 @@ class VirtualTime
   private def materialize_millisecond(_nanosecond : Int, carry : Int, strict : Bool)
     # `.nil?`, not truthiness: a `millisecond` of `false` is a rule that
     # matches nothing, and `#materialize` is the one that says so.
-    return {_nanosecond, carry} if millisecond.nil?
+    return {_nanosecond, carry} if @millisecond.nil?
 
     wanted = _nanosecond // 1_000_000
-    value, ms_carry = materialize(millisecond, wanted, 0, 1_000, strict)
+    value, ms_carry = materialize(@millisecond, wanted, 0, 1_000, strict)
 
     return {_nanosecond, carry} if value == wanted && ms_carry == 0
 
@@ -765,7 +765,9 @@ class VirtualTime
   # empty for every hint and raises outright.
   def materialize(allowed, wanted : Int, min, max = nil, strict = true, variable_max = false) # ameba:disable Metrics/CyclomaticComplexity
     original = allowed
-    allowed = adjust_value allowed, max
+    # A stepped range is only asked about its bounds below, never iterated, so
+    # it needs no copy of its own; a list does have to arrive sorted.
+    allowed = allowed.is_a?(Steppable::StepIterator(Int32, Int32, Int32)) ? adjust_for_match(allowed, max) : adjust_value(allowed, max)
     wanted = adjust_value wanted, max
     carry = 0
 
@@ -875,7 +877,8 @@ class VirtualTime
       # above are a different matter: `max` for a `#day` is the length of the
       # *hint's* month, and a 31 asked about from April is not a nonsense day,
       # it is one the next month over has.
-      allowed = allowed.select { |value| value >= min } if max
+      # The list arrives sorted, so its first value says whether any are below.
+      allowed = allowed.select { |value| value >= min } if max && allowed.first?.try(&.<(min))
       # :ditto: for an empty list or a stepped range that yields no values
       if allowed.empty?
         # A list emptied by the floor-filter above -- `day: [-31]` sized by a
@@ -1139,7 +1142,7 @@ class VirtualTime
       # have named outright. `strict` governs the time of day, which
       # `#matches_time?` is asked about only when it is set.
       week_nr = @week.nil? ? nil : time.calendar_week[1]
-      target_week = week_nr ? materialize(week, week_nr, 0, TimeHelper.weeks_in_year(time) + 1, true, variable_max: true)[0] : nil
+      target_week = week_nr ? materialize(@week, week_nr, 0, TimeHelper.weeks_in_year(time) + 1, true, variable_max: true)[0] : nil
 
       if target_week && week_nr != target_week
         # Not in the wanted week yet: land on it, on the wanted day if there is
@@ -1148,7 +1151,7 @@ class VirtualTime
         # the search has moved to a different week, the day the hint happened to
         # fall on says nothing, and letting it in would step over the earlier
         # allowed days of the week it moved to.
-        target_dow = @day_of_week.nil? ? 1 : materialize(day_of_week, 1, 1, 8, true)[0]
+        target_dow = @day_of_week.nil? ? 1 : materialize(@day_of_week, 1, 1, 8, true)[0]
         time = anchor_to_iso_week time, target_dow - 1, true
       elsif !@day_of_week.nil?
         # Already in the wanted week (or there is no week rule), so walk
@@ -1157,20 +1160,20 @@ class VirtualTime
         # have to skip a whole year to stay in the future -- passing over every
         # matching date in between.
         current_dow = time.day_of_week.to_i
-        value, _ = materialize(day_of_week, current_dow, 1, 8, true)
+        value, _ = materialize(@day_of_week, current_dow, 1, 8, true)
         time = shift_days time, adjust_day(current_dow, value, 7)
       end
 
       current_doy = time.day_of_year
       days_this_year = TimeHelper.days_in_year time
-      value, carry = materialize(day_of_year, current_doy, 1, days_this_year + 1, true, variable_max: true)
+      value, carry = materialize(@day_of_year, current_doy, 1, days_this_year + 1, true, variable_max: true)
 
       if (value < current_doy || carry != 0) && time.year < 9999
         # The wanted day lies in the year after this one, and the two need not
         # be the same length: a negative day of year counts back from the end,
         # so it is one day out for every leap year crossed. It is resolved
         # again, from the start of the year actually being landed in.
-        value, _ = materialize(day_of_year, 1, 1, Time.days_in_year(time.year + 1) + 1, true, variable_max: true)
+        value, _ = materialize(@day_of_year, 1, 1, Time.days_in_year(time.year + 1) + 1, true, variable_max: true)
         time = shift_days time, ((days_this_year - current_doy) + value).days
       else
         time = shift_days time, adjust_day(current_doy, value, days_this_year)
@@ -1197,7 +1200,7 @@ class VirtualTime
       # `strict: false` the time of day is the hint's own and is not expected to
       # satisfy the VirtualTime in the first place.
       if matches_date?(time) && (!strict || matches_time?(time))
-        break if time >= hint || year.nil? || year_restarts >= MAX_YEAR_RESTARTS
+        break if time >= hint || @year.nil? || year_restarts >= MAX_YEAR_RESTARTS
 
         # An answer before the hint is right only where the rule has no year
         # left at or after it -- a `#year` naming solely bygone years. Where it
@@ -1207,7 +1210,7 @@ class VirtualTime
           begin
             # Which years the rule allows is not a question `strict` has any
             # say over: it governs the time of day
-            value, carried = materialize year, time.year + 1, 1, 10_000, true
+            value, carried = materialize @year, time.year + 1, 1, 10_000, true
             carried == 0 ? value : nil
           rescue ArgumentError
             nil
@@ -1243,8 +1246,8 @@ class VirtualTime
       # from its start -- tried once, and only where the walk has left the
       # years the rule allows, which is exactly when an answer earlier in the
       # year is the only one there can be.
-      if !year.nil? && !year_restarted && constrains_date_position? &&
-         !matches?(year, time.year, 10_000)
+      if !@year.nil? && !year_restarted && constrains_date_position? &&
+         !matches?(@year, time.year, 10_000)
         year_restarted = true
         january = january_of walked_from
 
@@ -1474,7 +1477,7 @@ class VirtualTime
       # allowed week before it -- which is exactly what a list holding a
       # negative week does, that resolving to 52 in one year and 53 in the next.
       from_week = year == own_year ? time.calendar_week[1] : 1
-      target_week, _ = materialize(week, from_week, 0, TimeHelper.weeks_in_iso_year(year) + 1, strict, variable_max: true)
+      target_week, _ = materialize(@week, from_week, 0, TimeHelper.weeks_in_iso_year(year) + 1, strict, variable_max: true)
       # A week counted back from the end of a year too short to hold it --
       # `-53` in a 52-week year -- names nothing in this one. Anchoring to it
       # anyway lands a week before the year's first, which is merely in the
@@ -1637,7 +1640,7 @@ class VirtualTime
     # the search hopping months that all offer the same first day. `#to_time`'s
     # own walk asks `#matches_date?`, proc and all, and reaches it a day at a
     # time.
-    !strict || day.nil? || day.is_a?(VirtualProc) || matches?(day, _day, days + 1)
+    !strict || @day.nil? || @day.is_a?(VirtualProc) || matches?(@day, _day, days + 1)
   end
 
   # Returns the earliest materialization at or after `hint`, re-asking from the
