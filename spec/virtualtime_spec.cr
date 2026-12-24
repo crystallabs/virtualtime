@@ -2393,6 +2393,14 @@ describe VirtualTime do
         delta.should eq VirtualTime::Result::Blocked.new
       end
 
+      it "reports exhausted max_shifts even where the next step leaves the calendar" do
+        base = Time.utc 9999, 12, 31, 22
+        VirtualTime::Search.shift_from_base(base, 1.hour, max_shifts: 1) { true }
+          .should be_a VirtualTime::Result::Blocked
+        VirtualTime::Search.shift_from_base(base, 1.hour, max_shifts: 0) { true }
+          .should be_a VirtualTime::Result::Blocked
+      end
+
       it "returns false when max_shift window is exceeded" do
         t0 = Time.local(2023, 5, 10, 10, 0, 0)
 

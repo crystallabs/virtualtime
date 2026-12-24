@@ -2617,15 +2617,15 @@ class VirtualTime
     #   eventually accept a candidate.
     def self.shift_from_base(base : Time, step : Time::Span, *, domain : Domain? = nil, max_shift : Time::Span? = nil, max_shifts : Int32? = nil, &blocked : Time -> Bool) : Result::Result # ameba:disable Metrics/CyclomaticComplexity
       return Result::InvalidStep.new if step == 0.seconds
-      # No shift is permitted at all, which is the `max_shifts` bound being
-      # exhausted before the first candidate rather than a bound on distance.
-      return Result::Blocked.new if max_shifts && max_shifts <= 0
-
       current = base
       delta = Time::Span.zero
       shifts = 0
 
       loop do
+        # Asked before stepping, so that a spent `max_shifts` is reported as
+        # such even where one more step would also cross another bound.
+        return Result::Blocked.new if max_shifts && shifts >= max_shifts
+
         # successor step. Walking far enough runs off the end of the calendar
         # `Time` can represent, which is a bound like any other rather than
         # something for a caller of a Result-returning method to catch. A span
@@ -2640,7 +2640,6 @@ class VirtualTime
         delta += step
         shifts += 1
 
-        return Result::Blocked.new if max_shifts && shifts > max_shifts
         return Result::OutOfBounds.new if max_shift && delta.abs > max_shift
 
         if domain && !domain.contains?(current)
