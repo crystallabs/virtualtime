@@ -6,8 +6,8 @@ end
 
 class VirtualTime
   VERSION_MAJOR    =  1
-  VERSION_MINOR    = 12
-  VERSION_REVISION =  2
+  VERSION_MINOR    = 13
+  VERSION_REVISION =  0
   VERSION          = [VERSION_MAJOR, VERSION_MINOR, VERSION_REVISION].join '.'
 
   include Comparable(Time)
