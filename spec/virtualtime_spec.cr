@@ -1345,6 +1345,19 @@ describe VirtualTime do
     seconds.to_time(hint).should eq Time.utc(2024, 2, 29, 13, 46)
   end
 
+  it "clamps a range whose negative begin is wider than the field to the field's floor" do
+    hint = Time.utc 2023, 5, 10, 10, 30, 0
+
+    VirtualTime.new(hour: -30..5).to_time(hint).should eq Time.utc(2023, 5, 11, 0, 30, 0)
+    VirtualTime.new(hour: (-29..5).step(2)).to_time(hint).should eq Time.utc(2023, 5, 11, 1, 30, 0)
+    VirtualTime.new(month: -20..3).to_time(hint).should eq Time.utc(2024, 1, 10, 10, 30, 0)
+    VirtualTime.new(day_of_week: -9..2).to_time(hint).should eq Time.utc(2023, 5, 15, 10, 30, 0)
+
+    # Nothing at or above the floor is nothing at all
+    expect_raises(ArgumentError) { VirtualTime.new(hour: -30..-28).to_time hint }
+    expect_raises(ArgumentError) { VirtualTime.new(hour: (-30..-28).step(2)).to_time hint }
+  end
+
   it "carries a list value the hint's own month cannot hold on to one that can" do
     # Regression: filtering values outside a field's domain used the field's
     # `max`, which for a `#day` is the length of the *hint's* month -- so a 31
@@ -2789,9 +2802,10 @@ describe VirtualTime do
       # Reachable through public materialization too
       vt = VirtualTime.new
       vt.nanosecond = (-1_999_999_999).step(to: 1_999_999_999, by: 1_500_000_000)
-      expect_raises(ArgumentError) do
-        vt.to_time Time.utc(2025, 1, 1, 0, 0, 0, nanosecond: 999_999_999)
-      end
+      # Resolves to -999_999_999, 500_000_001, ... of which only the latter exists
+      time = vt.to_time Time.utc(2025, 1, 1, 0, 0, 0, nanosecond: 999_999_999)
+      time.should eq Time.utc(2025, 1, 1, 0, 0, 1, nanosecond: 500_000_001)
+      vt.matches?(time).should be_true
     end
 
     it "keeps a rule equal to itself across a YAML round trip of a one-element list" do

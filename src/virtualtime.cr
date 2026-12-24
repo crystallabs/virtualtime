@@ -804,7 +804,10 @@ class VirtualTime
       # sides apart for exactly this reason.
       # An empty range (e.g. `5...5`) permits nothing, so materializing it to
       # its `begin` would hand back a value the VirtualTime does not match.
-      if RangeHelper.last(allowed).nil?
+      # Nor does one that ends below the field's floor -- `hour: -30..-28` --
+      # since no `Time` ever reads there.
+      last = RangeHelper.last allowed
+      if last.nil? || (max && last < min)
         # Unless it is empty only after adjustment against this hint's own
         # month or year length -- `day: -16..15` is empty in a 31-day month
         # yet holds the 15th in a 30-day one. Answer below the field's floor:
@@ -819,8 +822,12 @@ class VirtualTime
       end
       if !strict || allowed.includes? wanted
       else
-        carry += max && (wanted > allowed.begin) ? 1 : 0
-        wanted = allowed.begin
+        # A begin whose magnitude is wider than the field -- `hour: -30..5` --
+        # resolves below the floor, where the range holds nothing a `Time` can
+        # carry; the earliest value it does allow is then the floor itself.
+        first = max && allowed.begin < min ? min : allowed.begin
+        carry += max && (wanted > first) ? 1 : 0
+        wanted = first
       end
       # This covers Array(Int32) and Steppable::StepIterator(Int32,Int32,Int32)
     in Enumerable(Int32)
@@ -830,6 +837,8 @@ class VirtualTime
         # through for one either -- said before iterating it, since a step of
         # zero never reaches its limit
         smallest = RangeHelper.smallest allowed
+        # As for a plain range, values below the field's floor are passed over
+        smallest = RangeHelper.first_from allowed, min.to_i32 if smallest && max && smallest < min
         unless smallest
           # As with the empty-range case above: empty against this hint's own
           # month/year length is "nothing here", not "nothing anywhere".
