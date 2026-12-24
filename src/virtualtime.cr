@@ -1987,8 +1987,9 @@ class VirtualTime
         # An iterator that does not advance would yield the same `Time` for
         # ever; treat standing still as the end of the sequence.
         @reached_end = true if @current <= previous
-      rescue ArgumentError
-        # No further Time satisfies the VT's constraints
+      rescue ArgumentError | OverflowError
+        # No further Time satisfies the VT's constraints, or the interval
+        # reaches past what `Time` arithmetic can represent
         @reached_end = true
       end
 

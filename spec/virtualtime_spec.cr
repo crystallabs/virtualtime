@@ -2837,6 +2837,13 @@ describe VirtualTime do
       VirtualTime::TimeLocationConverter.from_yaml(reader2).should eq Time::Location.load("Europe/Berlin")
     end
 
+    it "ends a #step whose interval overflows Time arithmetic" do
+      from = Time.utc 2023, 5, 10
+      it = VirtualTime.new(hour: 0, minute: 0).step Time::Span::MAX, from: from
+      it.next.should eq from
+      it.next.should be_a Iterator::Stop
+    end
+
     it "does not raise from Search on spans near Time::Span::MAX" do
       VirtualTime::Search.shift_from_base(Time.utc(2024, 1, 1), Time::Span::MAX, max_shifts: 5) { true }
         .should be_a VirtualTime::Result::OutOfBounds
