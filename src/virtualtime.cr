@@ -695,7 +695,6 @@ class VirtualTime
     {_day, _month, _year, carry}
   end
 
-  # Materializes time part of current VT
   # How many times a `#millisecond` and a `#nanosecond` rule are played off
   # against each other before the pair is taken as settled.
   #
@@ -705,6 +704,7 @@ class VirtualTime
   # a nanosecond neither rule allows, and the search then leaves the day.
   MAX_SUBSECOND_PASSES = 2100
 
+  # Materializes time part of current VT
   def materialize_time_with_hint(time : Time = Time.local.at_beginning_of_minute, carry = 0, strict = true)
     _nanosecond, carry = materialize(@nanosecond, time.nanosecond + carry, 0, 1_000_000_000, strict)
     _nanosecond, carry = materialize_millisecond(_nanosecond, carry, strict)

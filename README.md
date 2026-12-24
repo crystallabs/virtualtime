@@ -93,7 +93,7 @@ vt.day_of_week = [6,7]
 
 But it would match cases like Sunday 25th and Saturday 31st. If that matches your requirements nothing
 else needs to be done. But if you want to find dates of the last full weekends in every month, use
-a slightly dfferent rule that matches Saturday in the last week of the month, with at least one more
+a slightly different rule that matches Saturday in the last week of the month, with at least one more
 day in the month remaining:
 
 ```cr
@@ -135,7 +135,7 @@ Now let's take a look at implementation details.
 
 All VirtualTime instances contain the following properties:
 
-1. **Year** (0..9999)
+1. **Year** (1..9999)
 1. **Month** (1..12)
 1. **Day** (1..31)
 1. **Week number of year** (1..53, ISO 8601)
